@@ -74,5 +74,8 @@
     "solid-js": "1.9.19",
     "tsx": "^4.19.2",
     "typescript": "^5.5.0"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2"
   }
 }
