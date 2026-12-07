@@ -67,6 +67,15 @@ describe("measureRate", () => {
     assert.equal(measureRate(samples, 1010, CONFIG), 50)
   })
 
+  it("ignores samples before a given time", () => {
+    const samples: Sample[] = [
+      { at: 0, tokens: 100 },
+      { at: 900, tokens: 10 },
+    ]
+    assert.equal(measureRate(samples, 1010, CONFIG, 500), 50)
+    assert.equal(measureRate(samples, 1010, CONFIG, 2000), -1)
+  })
+
   it("scales with token count", () => {
     const low = measureRate([{ at: 900, tokens: 5 }], 1000, CONFIG)
     const high = measureRate([{ at: 900, tokens: 50 }], 1000, CONFIG)
@@ -384,13 +393,34 @@ describe("TpsMeter", () => {
   })
 
   it("tracks peak as a rate, never below the average", () => {
-    const meter = new TpsMeter(WIDE, () => 0, 0)
+    const meter = new TpsMeter({ ...WIDE, peakWarmupMs: 0 }, () => 0, 0)
     meter.record("a".repeat(40), 1000)
     meter.record("a".repeat(160), 2000)
     meter.record("a".repeat(40), 3000)
     const snap = meter.snapshot(3100, 4)
     assert.equal(snap.peak, 50)
     assert.ok(snap.peak >= snap.avg)
+  })
+
+  it("ignores the first second when measuring peak", () => {
+    const meter = new TpsMeter({ ...WIDE, peakWarmupMs: 1000 }, () => 0, 0)
+    // A large first chunk would read as 500 tok/s on its own (100 tokens / 200ms).
+    meter.record("a".repeat(400), 100)
+    for (let t = 200; t <= 4000; t += 200) meter.record("a".repeat(40), t)
+
+    const snap = meter.snapshot(4000, 12)
+    assert.ok(snap.peak < 150, `peak should not include the first burst, got ${snap.peak}`)
+    assert.ok(snap.peak >= snap.avg)
+  })
+
+  it("uses the average as peak when a turn is shorter than the warm-up", () => {
+    const meter = new TpsMeter({ ...WIDE, peakWarmupMs: 1000 }, () => 0, 0)
+    meter.record("a".repeat(400), 100)
+    meter.record("a".repeat(40), 500)
+
+    const snap = meter.snapshot(500, 12)
+    assert.equal(snap.avg, 275)
+    assert.equal(snap.peak, 275)
   })
 
   it("keeps peak at or above average on short fast turns", () => {

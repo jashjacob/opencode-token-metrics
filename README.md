@@ -31,7 +31,7 @@ The rate and trend are color-coded: red below `slowTps`, yellow up to `fastTps`,
 - **Average** — active generation speed: tokens per second over the time actually spent streaming, so tool pauses don't drag it down
 - **Held frame** — when a turn ends the graph, rate, average, peak, and TTFT freeze and stay on screen until the next turn produces tokens
 - **Exact totals** — on completion the graph and peak are rescaled to the provider's reported token count
-- **Peak hold** — the fastest rate observed during the turn, never below the average
+- **Peak hold** — the fastest rate observed during the turn after a short warm-up, never below the average
 - **Trend** — up/down against the previous second, with percent
 - **TTFT** — time from the assistant message being created to the first streamed token
 - **Cache hit** — the share of the prompt served from the provider's prompt cache, once the provider reports it
@@ -154,6 +154,7 @@ The keys are the same either way:
 | `rollingWindowMs` | `5000` | Averaging window for the live rate |
 | `idleTimeoutMs` | `1500` | Silence after which the rate reads as inactive |
 | `minSpanMs` | `300` | Floor on the elapsed span so early samples don't spike |
+| `peakWarmupMs` | `1000` | Ignore the first N ms of a turn when measuring peak, so a bursty first chunk cannot set it |
 | `vuColumns` | `12` | Maximum seconds of history shown in the VU meter |
 | `vuScale` | `"auto"` | `auto` scales columns to the turn peak; `fixed` uses `vuFullTps` |
 | `vuFullTps` | `50` | Full-scale tokens/sec when `vuScale` is `fixed` |
@@ -198,7 +199,7 @@ generation's event bus into the same normalized events.
 - `session.compaction.started` / `.delta` / `.ended` / `.failed` — compaction is billed as a generation of its own: it opens a turn, streams its summary, and settles with its own reported tokens and cache usage.
 - `session.deleted` — frees that session's meter.
 
-The live rate is `tokens in window / elapsed span` over the trailing window, measured on the wall clock. The average is `turn tokens / active generation time` — the time spent streaming, excluding tool pauses. Peak is the highest one-second rate seen during the turn (never below the average); trend compares the last two complete seconds. VU columns auto-scale to the largest bucket in view, scaled to the provider's exact token total when the turn completes. The cache hit rate is `cache.read / (input + cache.read + cache.write)` — the share of prompt tokens the provider served from its prompt cache, shown only when the provider reports the counters. It clears when the next turn starts generating.
+The live rate is `tokens in window / elapsed span` over the trailing window, measured on the wall clock. The average is `turn tokens / active generation time` — the time spent streaming, excluding tool pauses. Peak is the highest one-second rate seen after the initial warm-up (default 1s, never below the average); trend compares the last two complete seconds. VU columns auto-scale to the largest bucket in view, scaled to the provider's exact token total when the turn completes. The cache hit rate is `cache.read / (input + cache.read + cache.write)` — the share of prompt tokens the provider served from its prompt cache, shown only when the provider reports the counters. It clears when the next turn starts generating.
 
 ## License
 

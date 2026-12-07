@@ -18,6 +18,12 @@ export type RateConfig = {
   rollingWindowMs: number
   idleTimeoutMs: number
   minSpanMs: number
+  /**
+   * Ignore the first N milliseconds of a turn when measuring peak, so a
+   * bursty first chunk cannot set an unrealistically high peak. Defaults to
+   * 1000ms; set to 0 for the old behaviour.
+   */
+  peakWarmupMs?: number
 }
 
 /** Direction of the rate over the last two complete seconds. */
@@ -67,6 +73,9 @@ const VU_GLYPHS = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
 /** Generous column count for the frozen frame; views slice it to their width. */
 const FROZEN_COLUMNS = 240
 
+/** How long to ignore when measuring peak, so the first burst does not count. */
+const DEFAULT_PEAK_WARMUP_MS = 1000
+
 /** Estimate tokens from UTF-8 byte length. Not exact, but stable while streaming. */
 export function approxTokens(text: string): number {
   if (!text) return 0
@@ -77,13 +86,18 @@ export function approxTokens(text: string): number {
  * Tokens per second over the trailing window, or -1 when there is nothing to
  * measure (no samples, or the newest sample has gone idle).
  */
-export function measureRate(samples: Sample[], now: number, config: RateConfig): number {
+export function measureRate(
+  samples: Sample[],
+  now: number,
+  config: RateConfig,
+  since = Number.NEGATIVE_INFINITY,
+): number {
   if (samples.length === 0) return -1
   const newest = samples[samples.length - 1]
   if (!newest) return -1
   if (now - newest.at > config.idleTimeoutMs) return -1
 
-  const floor = now - config.rollingWindowMs
+  const floor = Math.max(now - config.rollingWindowMs, since)
   let index = samples.length - 1
   let tokens = 0
   while (index >= 0) {
@@ -241,6 +255,7 @@ export class TpsMeter {
   private readonly buckets = new Map<number, number>()
   private readonly config: RateConfig
   private readonly peakConfig: RateConfig
+  private readonly peakWarmupMs: number
   private readonly clock: () => number
   readonly startedAt: number
   private tokens = 0
@@ -263,6 +278,7 @@ export class TpsMeter {
 
   constructor(config: RateConfig, clock: () => number = Date.now, startedAt: number = clock()) {
     this.config = config
+    this.peakWarmupMs = Math.max(0, config.peakWarmupMs ?? DEFAULT_PEAK_WARMUP_MS)
     this.clock = clock
     this.startedAt = startedAt
     // Peak is sampled over a one-second window so it is a rate, comparable to
@@ -283,6 +299,13 @@ export class TpsMeter {
     this.messageID = messageID
     this.turnStart = at
     this.turnStarted = false
+  }
+
+  /** First sample that is allowed to influence peak. */
+  private peakSince(): number {
+    return this.firstTokenAt === undefined
+      ? Number.POSITIVE_INFINITY
+      : this.firstTokenAt + this.peakWarmupMs
   }
 
   /** Drop the current turn's data. Called by `record` on the first token. */
@@ -350,7 +373,7 @@ export class TpsMeter {
     const bucket = (this.buckets.get(second) ?? 0) + tokens
     this.buckets.set(second, bucket)
     if (bucket > this.peakBucket) this.peakBucket = bucket
-    const instant = measureRate(this.samples, at, this.peakConfig)
+    const instant = measureRate(this.samples, at, this.peakConfig, this.peakSince())
     if (instant > this.peakRate) this.peakRate = instant
     this.settled = false
     this.frozen = undefined
@@ -371,7 +394,7 @@ export class TpsMeter {
     // With no fresh samples (e.g. the turn ended right after a tool call), fall
     // back to the average instead of freezing a misleading 0.
     this.settledRate = measured >= 0 ? measured : this.average()
-    const instant = measureRate(this.samples, at, this.peakConfig)
+    const instant = measureRate(this.samples, at, this.peakConfig, this.peakSince())
     if (instant > this.peakRate) this.peakRate = instant
     if (exactTokens !== undefined && exactTokens > 0 && estimate > 0) {
       const ratio = exactTokens / estimate

@@ -24,6 +24,7 @@ export type TpsMeterOptions = {
   rollingWindowMs?: number
   idleTimeoutMs?: number
   minSpanMs?: number
+  peakWarmupMs?: number
   vuColumns?: number
   vuFullTps?: number
   vuScale?: VuScale
@@ -47,6 +48,7 @@ const DEFAULTS = {
   rollingWindowMs: 5000,
   idleTimeoutMs: 1500,
   minSpanMs: 300,
+  peakWarmupMs: 1000,
   vuColumns: 12,
   vuFullTps: 50,
   vuScale: "auto" as VuScale,
