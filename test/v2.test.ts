@@ -468,6 +468,39 @@ describe("wireV2 tool input and llama-swap", () => {
     dispose()
   })
 
+  it("forgets the llama-swap model when the session is deleted", async () => {
+    const h = harness({ llamaSwapPollMs: 20, llamaSwapProviders: ["llamaswap"] })
+    const urls: string[] = []
+    const fetch = (async (url: string) => {
+      urls.push(url)
+      return new Response(JSON.stringify([{ is_processing: false }]))
+    }) as unknown as typeof globalThis.fetch
+    const controller = createMeterController(CONFIG)
+    const dispose = wireV2(h.ctx, controller, () => {}, { fetch, now: () => Date.now() })
+
+    h.emit("session.step.started", localStepStarted("s1", "m1", Date.now()))
+    await sleep(40)
+    assert.ok(urls.some((url) => url.endsWith("/upstream/local-model/slots")))
+    h.emit("session.deleted", { data: { sessionID: "s1" } })
+    const stopped = urls.length
+    await sleep(60)
+    assert.equal(urls.length, stopped, "polling stops when the session is deleted")
+
+    h.emit("session.step.started", {
+      data: {
+        sessionID: "s1",
+        assistantMessageID: "m2",
+        agent: "a",
+        model: { providerID: "llamaswap", id: "other-model" },
+        started: Date.now(),
+      },
+    })
+    await sleep(40)
+    assert.ok(urls.some((url) => url.endsWith("/upstream/other-model/slots")))
+    assert.equal(controller.store.size, 1)
+    dispose()
+  })
+
   it("does not poll for remote providers", async () => {
     const h = harness({ llamaSwapPollMs: 20, llamaSwapProviders: ["llamaswap"] })
     const swap = fakeSwap(10)

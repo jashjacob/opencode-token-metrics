@@ -286,6 +286,7 @@ export function wireV2(
       exact.delete(event.data.sessionID)
       compacting.delete(event.data.sessionID)
       opened.delete(event.data.sessionID)
+      models.delete(event.data.sessionID)
       emit({ kind: "drop", sessionID: event.data.sessionID })
     }),
   )
