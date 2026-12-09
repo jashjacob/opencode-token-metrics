@@ -627,6 +627,25 @@ describe("TpsMeter", () => {
     assert.ok(snap.vu.some((value) => value > 0))
   })
 
+  it("keeps the held frame when the next turn settles before its first token", () => {
+    const meter = new TpsMeter(WIDE, () => 0, 0)
+    meter.beginTurn("A", 0)
+    meter.record("a".repeat(400), 1000)
+    meter.settle(2000, 100)
+    const held = meter.snapshot(2000, 12)
+
+    meter.beginTurn("B", 3000)
+    meter.settle(3500)
+    const next = meter.snapshot(3500, 12)
+    assert.equal(next.tokens, held.tokens)
+    assert.equal(next.rate, held.rate)
+    assert.equal(next.avg, held.avg)
+    assert.equal(next.peak, held.peak)
+    assert.equal(next.ttftMs, held.ttftMs)
+    assert.equal(next.elapsed, held.elapsed)
+    assert.deepEqual(next.vu, held.vu)
+  })
+
   it("clears the held frame when a new turn starts", () => {
     const meter = new TpsMeter(WIDE, () => 0, 0)
     meter.record("a".repeat(40), 1000, "m1")

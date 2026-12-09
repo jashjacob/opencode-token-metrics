@@ -382,6 +382,9 @@ export class TpsMeter {
 
   /** Close the turn, prefer exact provider tokens, and freeze the final frame. */
   settle(at: number = this.clock(), exactTokens?: number, cache?: CacheStats): void {
+    // A turn that ended before its first token has nothing of its own. Settling
+    // it would rewrite the previous held frame with this turn's clock.
+    if (!this.turnStarted && this.frozen) return
     // Capture the estimate before replacing it: the per-second bars are built
     // from estimated tokens, so they need the same ratio applied to match the
     // provider's exact total.

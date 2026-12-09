@@ -247,6 +247,25 @@ describe("wireV2", () => {
     assert.equal(cache?.hit, 0.9)
   })
 
+  it("keeps the held frame when an execution is interrupted before its first token", () => {
+    const h = harness()
+    const controller = createMeterController(CONFIG)
+    wireV2(h.ctx, controller, () => {})
+    h.emit("session.step.started", stepStarted("s1", "m1", Date.now() - 1000))
+    h.emit("session.text.delta", textDelta("s1", "a".repeat(400)))
+    h.emit("session.step.ended", stepEnded("s1", 100, 0))
+    h.emit("session.execution.succeeded", executionSucceeded("s1"))
+    const held = controller.store.snapshot("s1", Date.now(), 4)
+
+    h.emit("session.step.started", stepStarted("s1", "m2", Date.now()))
+    h.emit("session.execution.interrupted", { data: { sessionID: "s1" } })
+    const next = controller.store.snapshot("s1", Date.now(), 4)
+    assert.equal(next?.tokens, held?.tokens)
+    assert.equal(next?.rate, held?.rate)
+    assert.equal(next?.ttftMs, held?.ttftMs)
+    assert.equal(next?.elapsed, held?.elapsed)
+  })
+
   it("forgets a session when it is deleted", () => {
     const h = harness()
     const controller = createMeterController(CONFIG)
