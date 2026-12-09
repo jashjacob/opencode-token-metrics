@@ -395,13 +395,17 @@ export class TpsMeter {
     if (cache) this.cache = cache
     const measured = measureRate(this.samples, at, this.config)
     // With no fresh samples (e.g. the turn ended right after a tool call), fall
-    // back to the average instead of freezing a misleading 0.
+    // back to the average instead of freezing a misleading 0. That average
+    // already uses the exact total. A measured rate is still in estimate units.
     this.settledRate = measured >= 0 ? measured : this.average()
     const instant = measureRate(this.samples, at, this.peakConfig, this.peakSince())
     if (instant > this.peakRate) this.peakRate = instant
     if (exactTokens !== undefined && exactTokens > 0 && estimate > 0) {
       const ratio = exactTokens / estimate
-      if (Number.isFinite(ratio) && ratio > 0) this.rescaleBuckets(ratio)
+      if (Number.isFinite(ratio) && ratio > 0) {
+        this.rescaleBuckets(ratio)
+        if (measured >= 0) this.settledRate *= ratio
+      }
     }
     this.settled = true
     this.frozen = this.compute(at, FROZEN_COLUMNS)

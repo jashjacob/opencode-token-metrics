@@ -535,6 +535,33 @@ describe("TpsMeter", () => {
     assert.ok(snap.peak >= snap.avg)
   })
 
+  it("scales the settled rate with the exact token total", () => {
+    const down = new TpsMeter(WIDE, () => 0, 0)
+    down.record("a".repeat(400), 0)
+    down.record("a".repeat(400), 500)
+    down.record("a".repeat(400), 1000)
+    const live = down.snapshot(1000, 4)
+    assert.equal(live.tokens, 300)
+    down.settle(1000, 150)
+    const smaller = down.snapshot(1000, 4)
+    assert.equal(smaller.tokens, 150)
+    assert.equal(smaller.rate, live.rate / 2)
+    assert.equal(smaller.avg, 150)
+    assert.ok(smaller.rate <= smaller.peak)
+
+    const up = new TpsMeter(WIDE, () => 0, 0)
+    up.record("a".repeat(400), 0)
+    up.record("a".repeat(400), 500)
+    up.record("a".repeat(400), 1000)
+    const before = up.snapshot(1000, 4)
+    up.settle(1000, 600)
+    const larger = up.snapshot(1000, 4)
+    assert.equal(larger.tokens, 600)
+    assert.equal(larger.rate, before.rate * 2)
+    assert.equal(larger.avg, 600)
+    assert.ok(larger.rate <= larger.peak)
+  })
+
   it("scales the graph down when the exact total is smaller than the estimate", () => {
     const meter = new TpsMeter(WIDE, () => 0, 0)
     meter.record("a".repeat(100 * 4), 1000)
