@@ -401,8 +401,6 @@ const localStepStarted = (sessionID: string, messageID: string, started: number)
   data: { sessionID, assistantMessageID: messageID, agent: "a", model: { providerID: "llamaswap", id: "local-model" }, started },
 })
 
-const toolInput = (sessionID: string) => ({ data: { sessionID, assistantMessageID: "m1", id: "t1", name: "write" } })
-
 /** A fake llama-swap whose slot decodes `step` more tokens on each /slots read. */
 function fakeSwap(step: number) {
   let decoded = 0
@@ -415,7 +413,33 @@ function fakeSwap(step: number) {
   return { fetch, urls }
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+/** Runs the poller one scheduled read at a time, with no wall-clock sleep. */
+function pollControl() {
+  const pending = new Map<number, () => void>()
+  let seq = 1
+  const schedule = (callback: () => void, _ms: number) => {
+    const id = seq++
+    pending.set(id, callback)
+    return id as unknown as ReturnType<typeof setTimeout>
+  }
+  const clear = (handle: ReturnType<typeof setTimeout>) => {
+    pending.delete(handle as unknown as number)
+  }
+  const queued = () => pending.size
+  const drained = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  }
+  const next = async () => {
+    await drained()
+    const id = pending.keys().next().value as number | undefined
+    if (id === undefined) throw new Error("no poll scheduled")
+    const callback = pending.get(id)
+    pending.delete(id)
+    callback?.()
+    await drained()
+  }
+  return { schedule, clear, queued, drained, next }
+}
 
 describe("wireV2 tool input and llama-swap", () => {
   it("counts streamed tool-call arguments", () => {
@@ -423,39 +447,51 @@ describe("wireV2 tool input and llama-swap", () => {
     const controller = createMeterController(CONFIG)
     wireV2(h.ctx, controller, () => {})
     h.emit("session.tool.input.delta", { data: { sessionID: "s1", assistantMessageID: "m1", id: "t1", delta: "abcdefgh" } })
-    assert.equal(controller.store.snapshot("s1", Date.now(), 4)?.tokens, 2)
+    assert.equal(controller.store.snapshot("s1", 10_000, 4)?.tokens, 2)
   })
 
   it("polls llama-swap slots for a local model's whole execution", async () => {
     const h = harness({ llamaSwapPollMs: 20, llamaSwapProviders: ["llamaswap"] })
     const swap = fakeSwap(10)
+    const timer = pollControl()
     const controller = createMeterController(CONFIG)
-    const dispose = wireV2(h.ctx, controller, () => {}, { fetch: swap.fetch, now: () => Date.now() })
-    h.emit("session.step.started", localStepStarted("s1", "m1", Date.now()))
-    await sleep(150)
-    const reads = swap.urls.length
-    const snapshot = controller.store.snapshot("s1", Date.now(), 4)
-    // The first read is the baseline; every later read adds exactly 10 tokens.
-    assert.ok(reads >= 3, `expected several polls, got ${reads}`)
-    assert.ok((snapshot?.tokens ?? 0) >= (reads - 2) * 10 && (snapshot?.tokens ?? 0) <= reads * 10)
+    const dispose = wireV2(h.ctx, controller, () => {}, {
+      fetch: swap.fetch,
+      now: () => 10_000,
+      schedule: timer.schedule,
+      clear: timer.clear,
+    })
+    h.emit("session.step.started", localStepStarted("s1", "m1", 9_000))
+    await timer.drained()
+    await timer.next()
+    await timer.next()
+    assert.equal(swap.urls.length, 3)
+    const snapshot = controller.store.snapshot("s1", 10_000, 4)
+    // The first read is the baseline; each later read adds exactly 10 tokens.
+    assert.equal(snapshot?.tokens, 20)
     assert.ok((snapshot?.rate ?? -1) > 0)
     assert.equal(swap.urls[0], "http://127.0.0.1:8080/upstream/local-model/slots")
     h.emit("session.execution.succeeded", executionSucceeded("s1"))
-    const stopped = swap.urls.length
-    await sleep(60)
-    assert.equal(swap.urls.length, stopped, "polling stops when the execution ends")
+    assert.equal(timer.queued(), 0, "polling stops when the execution ends")
+    assert.equal(swap.urls.length, 3)
     dispose()
   })
 
   it("prefers the slot counter over event deltas while llama-swap answers", async () => {
     const h = harness({ llamaSwapPollMs: 20, llamaSwapProviders: ["llamaswap"] })
     const swap = fakeSwap(0)
+    const timer = pollControl()
     const controller = createMeterController(CONFIG)
-    const dispose = wireV2(h.ctx, controller, () => {}, { fetch: swap.fetch, now: () => Date.now() })
-    h.emit("session.step.started", localStepStarted("s1", "m1", Date.now()))
-    await sleep(50)
+    const dispose = wireV2(h.ctx, controller, () => {}, {
+      fetch: swap.fetch,
+      now: () => 10_000,
+      schedule: timer.schedule,
+      clear: timer.clear,
+    })
+    h.emit("session.step.started", localStepStarted("s1", "m1", 9_000))
+    await timer.drained()
     h.emit("session.text.delta", textDelta("s1", "abcdefgh"))
-    assert.equal(controller.store.snapshot("s1", Date.now(), 4)?.tokens ?? 0, 0)
+    assert.equal(controller.store.snapshot("s1", 10_000, 4)?.tokens ?? 0, 0)
     dispose()
   })
 
@@ -471,23 +507,38 @@ describe("wireV2 tool input and llama-swap", () => {
       const reply = replies[Math.min(i++, replies.length - 1)]!
       return new Response(JSON.stringify([{ is_processing: true, id_task: reply.id_task, next_token: [{ n_decoded: reply.n_decoded }] }]))
     }) as unknown as typeof globalThis.fetch
+    const timer = pollControl()
     const controller = createMeterController(CONFIG)
-    const dispose = wireV2(h.ctx, controller, () => {}, { fetch, now: () => Date.now() })
-    h.emit("session.step.started", localStepStarted("s1", "m1", Date.now()))
-    await sleep(55)
+    const dispose = wireV2(h.ctx, controller, () => {}, {
+      fetch,
+      now: () => 10_000,
+      schedule: timer.schedule,
+      clear: timer.clear,
+    })
+    h.emit("session.step.started", localStepStarted("s1", "m1", 9_000))
+    await timer.drained()
+    await timer.next()
+    await timer.next()
     dispose()
     // 500 is the baseline, +20 on the same task, then +15 for the new task.
-    assert.equal(controller.store.snapshot("s1", Date.now(), 4)?.tokens, 35)
+    assert.equal(controller.store.snapshot("s1", 10_000, 4)?.tokens, 35)
   })
 
   it("does not poll unless llama-swap providers are configured", async () => {
     const h = harness({ llamaSwapPollMs: 20 })
     const swap = fakeSwap(10)
+    const timer = pollControl()
     const controller = createMeterController(CONFIG)
-    const dispose = wireV2(h.ctx, controller, () => {}, { fetch: swap.fetch, now: () => Date.now() })
-    h.emit("session.step.started", localStepStarted("s1", "m1", Date.now()))
-    await sleep(60)
+    const dispose = wireV2(h.ctx, controller, () => {}, {
+      fetch: swap.fetch,
+      now: () => 10_000,
+      schedule: timer.schedule,
+      clear: timer.clear,
+    })
+    h.emit("session.step.started", localStepStarted("s1", "m1", 9_000))
+    await timer.drained()
     assert.equal(swap.urls.length, 0)
+    assert.equal(timer.queued(), 0)
     dispose()
   })
 
@@ -498,16 +549,21 @@ describe("wireV2 tool input and llama-swap", () => {
       urls.push(url)
       return new Response(JSON.stringify([{ is_processing: false }]))
     }) as unknown as typeof globalThis.fetch
+    const timer = pollControl()
     const controller = createMeterController(CONFIG)
-    const dispose = wireV2(h.ctx, controller, () => {}, { fetch, now: () => Date.now() })
+    const dispose = wireV2(h.ctx, controller, () => {}, {
+      fetch,
+      now: () => 10_000,
+      schedule: timer.schedule,
+      clear: timer.clear,
+    })
 
-    h.emit("session.step.started", localStepStarted("s1", "m1", Date.now()))
-    await sleep(40)
+    h.emit("session.step.started", localStepStarted("s1", "m1", 9_000))
+    await timer.drained()
     assert.ok(urls.some((url) => url.endsWith("/upstream/local-model/slots")))
     h.emit("session.deleted", { data: { sessionID: "s1" } })
-    const stopped = urls.length
-    await sleep(60)
-    assert.equal(urls.length, stopped, "polling stops when the session is deleted")
+    assert.equal(timer.queued(), 0, "polling stops when the session is deleted")
+    assert.equal(urls.length, 1)
 
     h.emit("session.step.started", {
       data: {
@@ -515,10 +571,10 @@ describe("wireV2 tool input and llama-swap", () => {
         assistantMessageID: "m2",
         agent: "a",
         model: { providerID: "llamaswap", id: "other-model" },
-        started: Date.now(),
+        started: 9_000,
       },
     })
-    await sleep(40)
+    await timer.drained()
     assert.ok(urls.some((url) => url.endsWith("/upstream/other-model/slots")))
     assert.equal(controller.store.size, 1)
     dispose()
@@ -527,10 +583,16 @@ describe("wireV2 tool input and llama-swap", () => {
   it("does not poll for remote providers", async () => {
     const h = harness({ llamaSwapPollMs: 20, llamaSwapProviders: ["llamaswap"] })
     const swap = fakeSwap(10)
+    const timer = pollControl()
     const controller = createMeterController(CONFIG)
-    const dispose = wireV2(h.ctx, controller, () => {}, { fetch: swap.fetch, now: () => Date.now() })
-    h.emit("session.step.started", stepStarted("s1", "m1", Date.now()))
-    await sleep(60)
+    const dispose = wireV2(h.ctx, controller, () => {}, {
+      fetch: swap.fetch,
+      now: () => 10_000,
+      schedule: timer.schedule,
+      clear: timer.clear,
+    })
+    h.emit("session.step.started", stepStarted("s1", "m1", 9_000))
+    await timer.drained()
     assert.equal(swap.urls.length, 0)
     dispose()
   })
@@ -542,17 +604,22 @@ describe("wireV2 tool input and llama-swap", () => {
       calls += 1
       throw new Error("ECONNREFUSED")
     }) as unknown as typeof globalThis.fetch
+    const timer = pollControl()
     const controller = createMeterController(CONFIG)
-    const dispose = wireV2(h.ctx, controller, () => {}, { fetch, now: () => Date.now() })
-    h.emit("session.step.started", localStepStarted("s1", "m1", Date.now()))
-    await sleep(60)
+    const dispose = wireV2(h.ctx, controller, () => {}, {
+      fetch,
+      now: () => 10_000,
+      schedule: timer.schedule,
+      clear: timer.clear,
+    })
+    h.emit("session.step.started", localStepStarted("s1", "m1", 9_000))
+    await timer.drained()
     h.emit("session.text.delta", textDelta("s1", "abcdefgh"))
-    assert.equal(controller.store.snapshot("s1", Date.now(), 4)?.tokens, 2)
+    assert.equal(controller.store.snapshot("s1", 10_000, 4)?.tokens, 2)
+    assert.ok(calls > 0)
     dispose()
-    const after = calls
-    await sleep(60)
-    assert.ok(after > 0)
-    assert.equal(calls, after)
+    assert.equal(timer.queued(), 0)
+    assert.equal(calls, 1)
   })
 })
 
@@ -565,18 +632,36 @@ describe("wireV2 llama-swap robustness", () => {
     let inFlight = 0
     let maxInFlight = 0
     let reads = 0
+    let release: () => void = () => {}
+    let gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
     const fetch = (async () => {
       inFlight += 1
       maxInFlight = Math.max(maxInFlight, inFlight)
       reads += 1
-      await sleep(40)
+      await gate
       inFlight -= 1
       return reply([{ is_processing: true, id_task: 1, n_decoded: reads * 10 }])
     }) as unknown as typeof globalThis.fetch
+    const timer = pollControl()
     const controller = createMeterController(CONFIG)
-    const dispose = wireV2(h.ctx, controller, () => {}, { fetch, now: () => Date.now() })
-    h.emit("session.step.started", localStepStarted("s1", "m1", Date.now()))
-    await sleep(250)
+    const dispose = wireV2(h.ctx, controller, () => {}, {
+      fetch,
+      now: () => 10_000,
+      schedule: timer.schedule,
+      clear: timer.clear,
+    })
+    h.emit("session.step.started", localStepStarted("s1", "m1", 9_000))
+    await timer.drained()
+    assert.equal(reads, 1)
+    assert.equal(timer.queued(), 0)
+    release()
+    await timer.drained()
+    assert.equal(timer.queued(), 1)
+    gate = Promise.resolve()
+    await timer.next()
+    await timer.next()
     dispose()
     assert.equal(maxInFlight, 1)
     assert.ok(reads >= 3)
@@ -588,13 +673,22 @@ describe("wireV2 llama-swap robustness", () => {
     let i = 0
     const fetch = (async () =>
       reply([{ is_processing: true, id_task: 1, n_decoded: counts[Math.min(i++, counts.length - 1)]! }])) as unknown as typeof globalThis.fetch
+    const timer = pollControl()
     const controller = createMeterController(CONFIG)
-    const dispose = wireV2(h.ctx, controller, () => {}, { fetch, now: () => Date.now() })
-    h.emit("session.step.started", localStepStarted("s1", "m1", Date.now()))
-    await sleep(120)
+    const dispose = wireV2(h.ctx, controller, () => {}, {
+      fetch,
+      now: () => 10_000,
+      schedule: timer.schedule,
+      clear: timer.clear,
+    })
+    h.emit("session.step.started", localStepStarted("s1", "m1", 9_000))
+    await timer.drained()
+    await timer.next()
+    await timer.next()
+    await timer.next()
     dispose()
     // Baseline 100, +20, re-baseline at 110 (no tokens), +20.
-    assert.equal(controller.store.snapshot("s1", Date.now(), 4)?.tokens, 40)
+    assert.equal(controller.store.snapshot("s1", 10_000, 4)?.tokens, 40)
   })
 
   it("falls back to event deltas when more than one slot is decoding", async () => {
@@ -607,26 +701,38 @@ describe("wireV2 llama-swap robustness", () => {
         { is_processing: true, id_task: 2, n_decoded: n },
       ])
     }) as unknown as typeof globalThis.fetch
+    const timer = pollControl()
     const controller = createMeterController(CONFIG)
-    const dispose = wireV2(h.ctx, controller, () => {}, { fetch, now: () => Date.now() })
-    h.emit("session.step.started", localStepStarted("s1", "m1", Date.now()))
-    await sleep(80)
+    const dispose = wireV2(h.ctx, controller, () => {}, {
+      fetch,
+      now: () => 10_000,
+      schedule: timer.schedule,
+      clear: timer.clear,
+    })
+    h.emit("session.step.started", localStepStarted("s1", "m1", 9_000))
+    await timer.drained()
     h.emit("session.text.delta", textDelta("s1", "abcdefgh"))
     dispose()
-    assert.equal(controller.store.snapshot("s1", Date.now(), 4)?.tokens, 2)
+    assert.equal(controller.store.snapshot("s1", 10_000, 4)?.tokens, 2)
   })
 
   it("does not credit one slot to two sessions on the same model", async () => {
     const h = harness({ llamaSwapPollMs: 10, llamaSwapProviders: ["llamaswap"] })
     const swap = fakeSwap(10)
+    const timer = pollControl()
     const controller = createMeterController(CONFIG)
-    const dispose = wireV2(h.ctx, controller, () => {}, { fetch: swap.fetch, now: () => Date.now() })
-    h.emit("session.step.started", localStepStarted("parent", "m1", Date.now()))
-    h.emit("session.step.started", localStepStarted("child", "m2", Date.now()))
-    await sleep(80)
+    const dispose = wireV2(h.ctx, controller, () => {}, {
+      fetch: swap.fetch,
+      now: () => 10_000,
+      schedule: timer.schedule,
+      clear: timer.clear,
+    })
+    h.emit("session.step.started", localStepStarted("parent", "m1", 9_000))
+    h.emit("session.step.started", localStepStarted("child", "m2", 9_000))
+    await timer.drained()
     h.emit("session.text.delta", textDelta("child", "abcdefgh", "m2"))
     dispose()
-    assert.equal(controller.store.snapshot("parent", Date.now(), 4)?.tokens ?? 0, 0)
-    assert.equal(controller.store.snapshot("child", Date.now(), 4)?.tokens, 2)
+    assert.equal(controller.store.snapshot("parent", 10_000, 4)?.tokens ?? 0, 0)
+    assert.equal(controller.store.snapshot("child", 10_000, 4)?.tokens, 2)
   })
 })

@@ -36,8 +36,13 @@ type Usage = { output: number; input: number; cacheRead: number; cacheWrite: num
 /** Shape of one entry of llama-server's `/slots` response (only the fields used). */
 type SlotInfo = { is_processing?: boolean; id_task?: number; next_token?: Array<{ n_decoded?: number }> }
 
-/** Injectable side effects, so tests can fake llama-swap. */
-export type WireV2Deps = { fetch: typeof fetch; now: () => number }
+/** Injectable side effects, so tests can fake llama-swap and its timer. */
+export type WireV2Deps = {
+  fetch: typeof fetch
+  now: () => number
+  schedule?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
+  clear?: (handle: ReturnType<typeof setTimeout>) => void
+}
 
 /**
  * Wire V2 session events into the controller. Returns an unsubscribe function
@@ -50,6 +55,8 @@ export function wireV2(
   onChange: () => void,
   deps: WireV2Deps = { fetch: (...args) => fetch(...args), now: () => Date.now() },
 ): () => void {
+  const schedule = deps.schedule ?? setTimeout
+  const clear = deps.clear ?? clearTimeout
   const exact = new Map<string, Usage>()
   const compacting = new Set<string>()
   // Sessions whose current execution already opened a meter turn. A tool loop
@@ -72,7 +79,7 @@ export function wireV2(
   const stopPoll = (sessionID: string) => {
     const poll = polls.get(sessionID)
     if (!poll) return
-    clearTimeout(poll.timer)
+    if (poll.timer !== undefined) clear(poll.timer)
     polls.delete(sessionID)
   }
 
@@ -136,7 +143,7 @@ export function wireV2(
   /** Poll in a chain, never overlapping, so replies are always applied in order. */
   const loop = (sessionID: string, poll: Poll) => {
     void pollOnce(sessionID, poll).finally(() => {
-      if (polls.get(sessionID) === poll) poll.timer = setTimeout(() => loop(sessionID, poll), pollMs)
+      if (polls.get(sessionID) === poll) poll.timer = schedule(() => loop(sessionID, poll), pollMs)
     })
   }
 
