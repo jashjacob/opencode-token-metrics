@@ -172,11 +172,11 @@ export function wireV2(
 
   /** Turn accumulated usage into a settle payload, or an empty one. */
   const settleWith = (sessionID: string, usage: Usage | undefined): MeterEvent => {
-    if (!usage) return { kind: "done", sessionID, at: Date.now() }
+    if (!usage) return { kind: "done", sessionID, at: deps.now() }
     return {
       kind: "done",
       sessionID,
-      at: Date.now(),
+      at: deps.now(),
       exactTokens: usage.output > 0 ? usage.output : undefined,
       cache: cacheHitRate(usage.input, usage.cacheRead, usage.cacheWrite),
     }
@@ -217,7 +217,7 @@ export function wireV2(
     if (!delta) return
     if (ctx.data.session.status(sessionID) === "idle") return
     if (polled(sessionID)) return
-    emit({ kind: "delta", sessionID, text: delta, at: Date.now() })
+    emit({ kind: "delta", sessionID, text: delta, at: deps.now() })
   }
   offs.push(ctx.data.on("session.text.delta", (event) => onDelta(event.data.sessionID, event.data.delta)))
   offs.push(ctx.data.on("session.reasoning.delta", (event) => onDelta(event.data.sessionID, event.data.delta)))
@@ -253,14 +253,14 @@ export function wireV2(
         sessionID,
         // The event carries no timestamp, so the arrival time starts the TTFT window.
         messageID: event.data.inputID ?? `compaction:${sessionID}`,
-        at: Date.now(),
+        at: deps.now(),
       })
     }),
   )
 
   const onCompactionDelta = (sessionID: string, text: string) => {
     if (!text) return
-    emit({ kind: "delta", sessionID, text, at: Date.now() })
+    emit({ kind: "delta", sessionID, text, at: deps.now() })
   }
   offs.push(ctx.data.on("session.compaction.delta", (event) => onCompactionDelta(event.data.sessionID, event.data.text)))
 

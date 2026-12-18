@@ -364,6 +364,29 @@ describe("wireV2", () => {
     assert.equal(controller.store.snapshot("s1", Date.now(), 4)?.tokens, 450)
   })
 
+  it("stamps deltas and settle with the injected clock", () => {
+    let now = 2_000
+    const h = harness()
+    const controller = createMeterController(CONFIG)
+    wireV2(h.ctx, controller, () => {}, { fetch: globalThis.fetch, now: () => now })
+    h.emit("session.step.started", stepStarted("s1", "m1", 1_000))
+    h.emit("session.text.delta", textDelta("s1", "abcdefgh"))
+    now = 4_000
+    h.emit("session.step.ended", stepEnded("s1", 8, 0))
+    h.emit("session.execution.succeeded", executionSucceeded("s1"))
+    const settled = controller.store.snapshot("s1", 9_000, 4)
+    assert.equal(settled?.elapsed, 3_000)
+    assert.equal(settled?.ttftMs, 1_000)
+
+    now = 8_000
+    h.emit("session.compaction.started", compactionStarted("s1"))
+    now = 9_000
+    h.emit("session.compaction.delta", compactionDelta("s1", "abcdefgh"))
+    const live = controller.store.snapshot("s1", 9_000, 4)
+    assert.equal(live?.ttftMs, 1_000)
+    assert.equal(live?.elapsed, 1_000)
+  })
+
   it("unsubscribes on dispose", () => {
     const h = harness()
     const controller = createMeterController(CONFIG)
