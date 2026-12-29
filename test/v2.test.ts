@@ -477,6 +477,50 @@ describe("wireV2 tool input and llama-swap", () => {
     dispose()
   })
 
+  it("stops llama-swap polling once a busy slot goes idle, and resumes on the next step", async () => {
+    const h = harness({ llamaSwapPollMs: 0, llamaSwapProviders: ["llamaswap"] })
+    const replies = [
+      { is_processing: true, id_task: 1, n_decoded: 10 },
+      { is_processing: true, id_task: 1, n_decoded: 30 },
+      { is_processing: false, id_task: 1, n_decoded: 30 },
+      { is_processing: true, id_task: 2, n_decoded: 5 },
+      { is_processing: true, id_task: 2, n_decoded: 12 },
+    ]
+    let i = 0
+    const delays: number[] = []
+    const fetch = (async () => {
+      const reply = replies[Math.min(i++, replies.length - 1)]!
+      return new Response(JSON.stringify([{ ...reply, next_token: [{ n_decoded: reply.n_decoded }] }]))
+    }) as unknown as typeof globalThis.fetch
+    const timer = pollControl()
+    const schedule = (callback: () => void, ms: number) => {
+      delays.push(ms)
+      return timer.schedule(callback, ms)
+    }
+    const controller = createMeterController(CONFIG)
+    const dispose = wireV2(h.ctx, controller, () => {}, {
+      fetch,
+      now: () => 10_000,
+      schedule,
+      clear: timer.clear,
+    })
+    h.emit("session.step.started", localStepStarted("s1", "m1", 9_000))
+    await timer.drained()
+    await timer.next()
+    assert.equal(controller.store.snapshot("s1", 10_000, 4)?.tokens, 20)
+    await timer.next()
+    assert.equal(timer.queued(), 0, "an idle slot does not schedule another read")
+    assert.equal(controller.store.snapshot("s1", 10_000, 4)?.tokens, 20)
+    assert.ok(delays.every((ms) => ms >= 50))
+
+    h.emit("session.step.started", localStepStarted("s1", "m2", 11_000))
+    await timer.drained()
+    await timer.next()
+    dispose()
+    // The new step baselines at 5, then the next read adds 7.
+    assert.equal(controller.store.snapshot("s1", 10_000, 4)?.tokens, 27)
+  })
+
   it("prefers the slot counter over event deltas while llama-swap answers", async () => {
     const h = harness({ llamaSwapPollMs: 20, llamaSwapProviders: ["llamaswap"] })
     const swap = fakeSwap(0)

@@ -67,13 +67,18 @@ export function wireV2(
   // llama-server holds a tool call back until it is complete, so OpenCode
   // emits no events at all while a local model writes e.g. a file body. For
   // llama-swap models the meter therefore reads llama-server's live per-slot
-  // decode counter (proxied at /upstream/<model>/slots) for the whole
-  // execution and uses it instead of the event deltas while it answers.
+  // decode counter (proxied at /upstream/<model>/slots) while that slot is
+  // decoding, and uses it instead of the event deltas while it answers.
+  // OpenCode starts a tool as soon as that call is published, and the same
+  // step can still be writing another call, so the poll stops when a busy
+  // slot goes idle rather than on tool.called. The next step starts it again.
   const opts = (ctx.options ?? {}) as { llamaSwapUrl?: string; llamaSwapProviders?: string[]; llamaSwapPollMs?: number }
   const swapUrl = (opts.llamaSwapUrl ?? "http://127.0.0.1:8080").replace(/\/$/, "")
   const swapProviders = opts.llamaSwapProviders ?? []
-  const pollMs = opts.llamaSwapPollMs ?? 250
-  type Poll = { modelID: string; timer?: ReturnType<typeof setTimeout>; task?: number; decoded?: number; okAt?: number }
+  const requestedPollMs = opts.llamaSwapPollMs
+  // A zero interval would schedule the next read immediately and spin.
+  const pollMs = Math.max(50, typeof requestedPollMs === "number" && Number.isFinite(requestedPollMs) ? requestedPollMs : 250)
+  type Poll = { modelID: string; timer?: ReturnType<typeof setTimeout>; task?: number; decoded?: number; okAt?: number; seenBusy?: boolean }
   const polls = new Map<string, Poll>()
 
   const stopPoll = (sessionID: string) => {
@@ -112,6 +117,16 @@ export function wireV2(
         poll.decoded = undefined
         return
       }
+      if (busy.length === 0) {
+        // Seen decoding, now idle: this step's generation has finished and a
+        // tool may be running. Stop until the next step starts the poll again.
+        // An idle read before any decoding keeps polling, because the slot may
+        // not have started yet.
+        if (poll.seenBusy) stopPoll(sessionID)
+        else poll.okAt = deps.now()
+        return
+      }
+      poll.seenBusy = true
       poll.okAt = deps.now()
       const slot = busy[0]
       const decoded = slot?.next_token?.[0]?.n_decoded

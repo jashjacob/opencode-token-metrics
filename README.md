@@ -173,7 +173,7 @@ The keys are the same either way:
 | `label` | `"tok/s"` | Leading label |
 | `llamaSwapUrl` | `"http://127.0.0.1:8080"` | V2: llama-swap base URL used to read live decode counts for local models |
 | `llamaSwapProviders` | `[]` | V2: provider IDs served by [llama-swap](https://github.com/mostlygeek/llama-swap); their live decode counts are polled via `/upstream/<model>/slots`. Off when empty |
-| `llamaSwapPollMs` | `250` | V2: how often the llama-swap slot counter is read during an execution |
+| `llamaSwapPollMs` | `250` | V2: how often the llama-swap slot counter is read while that slot is decoding. Values below 50 are raised to 50. Polling stops once the slot goes idle and starts again on the next step. |
 
 ## How it works
 
@@ -192,7 +192,7 @@ generation's event bus into the same normalized events.
 
 - `session.step.started` — the first step of an execution opens the assistant turn and records its start time (for TTFT). Later steps in the same tool loop keep that graph.
 - `session.text.delta` / `session.reasoning.delta` / `session.tool.input.delta` — record streamed output, including tool-call arguments such as a file body, and bucket it per second.
-- llama-swap models (`llamaSwapProviders`) — llama-server holds a tool call back until it is complete, so OpenCode emits no events while a local model writes one. From step start to execution end the meter polls llama-server's per-slot `n_decoded` counter through llama-swap and records the exact decoded tokens; event deltas are only used when llama-swap does not answer.
+- llama-swap models (`llamaSwapProviders`) — llama-server holds a tool call back until it is complete, so OpenCode emits no events while a local model writes one. While that slot is decoding, the meter polls llama-server's per-slot `n_decoded` counter through llama-swap and records the exact decoded tokens. Polling stops once the slot goes idle, so a tool run does not keep requesting, and the next step starts it again. Event deltas are used when llama-swap does not answer.
 - `session.tool.called` — restarts the live rate when a tool runs, keeping the graph continuous across the gap.
 - `session.step.ended` / `session.step.failed` — accumulate the provider's exact token usage per step, including prompt-cache reads and writes.
 - `session.execution.succeeded` / `.failed` / `.interrupted` — finish the turn with the summed tokens and cache hit rate, and freeze the final frame.
